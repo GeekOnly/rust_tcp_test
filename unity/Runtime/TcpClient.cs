@@ -1,19 +1,46 @@
 using System;
+using System.Collections;
 using System.Runtime.InteropServices;
 using UnityEngine;
+using UnityEngine.Events;
+using System.Text;
 
 namespace RustTcpTest
 {
     /// <summary>
-    /// High-performance TCP client powered by Rust
+    /// High-performance TCP client powered by Rust - Easy as Photon!
     /// </summary>
-    public class TcpClient : IDisposable
+    public class TcpClient : MonoBehaviour, IDisposable
     {
+        [Header("Connection Settings")]
+        [SerializeField] private string serverAddress = "127.0.0.1:7777";
+        [SerializeField] private string clientId = "";
+        [SerializeField] private bool autoConnect = true;
+        [SerializeField] private bool enableLogging = true;
+
+        [Header("Events - Like Photon!")]
+        public UnityEvent OnConnected = new UnityEvent();
+        public UnityEvent OnDisconnected = new UnityEvent();
+        public UnityEvent<string> OnMessageReceived = new UnityEvent<string>();
+        public UnityEvent<string> OnError = new UnityEvent<string>();
+
         private ulong handle;
         private bool disposed = false;
+        private bool isConnected = false;
+        private Coroutine messagePolling;
+
+        [System.Serializable]
+        public struct NetworkStats
+        {
+            public ulong messagesSent;
+            public ulong messagesReceived;
+            public ulong bytesSent;
+            public ulong bytesReceived;
+            public ulong latencyMs;
+        }
 
         [StructLayout(LayoutKind.Sequential)]
-        public struct Stats
+        private struct Stats
         {
             public ulong messages_sent;
             public ulong messages_received;
@@ -22,54 +49,185 @@ namespace RustTcpTest
             public ulong latency_ms;
         }
 
-        public TcpClient(string clientId = null)
+        // Properties - Like Photon!
+        public bool IsConnected => isConnected;
+        public string ServerAddress => serverAddress;
+        public NetworkStats Statistics => GetNetworkStats();
+
+        private void Start()
         {
+            if (enableLogging)
+                NativeMethods.init_logging();
+
+            if (string.IsNullOrEmpty(clientId))
+                clientId = $"Unity-{SystemInfo.deviceUniqueIdentifier}";
+
             handle = NativeMethods.tcp_client_create(clientId);
             if (handle == 0)
             {
-                throw new Exception("Failed to create TCP client");
+                OnError?.Invoke("Failed to create TCP client");
+                return;
+            }
+
+            if (autoConnect)
+                Connect();
+        }
+
+        /// <summary>
+        /// Connect to server - As easy as PhotonNetwork.ConnectUsingSettings()!
+        /// </summary>
+        public void Connect(string address = null)
+        {
+            if (isConnected) return;
+
+            string targetAddress = address ?? serverAddress;
+            StartCoroutine(ConnectAsync(targetAddress));
+        }
+
+        private IEnumerator ConnectAsync(string address)
+        {
+            if (enableLogging)
+                Debug.Log($"[RustTCP] Connecting to {address}...");
+
+            bool success = NativeMethods.tcp_client_connect(handle, address) == 0;
+            
+            yield return new WaitForSeconds(0.1f); // Give time for connection
+
+            if (success)
+            {
+                isConnected = true;
+                OnConnected?.Invoke();
+                messagePolling = StartCoroutine(PollMessages());
+                
+                if (enableLogging)
+                    Debug.Log($"[RustTCP] Connected successfully!");
+            }
+            else
+            {
+                OnError?.Invoke($"Failed to connect to {address}");
             }
         }
 
-        public bool Connect(string address)
+        /// <summary>
+        /// Send message - Like photonView.RPC()!
+        /// </summary>
+        public void Send(string message)
         {
-            return NativeMethods.tcp_client_connect(handle, address) == 0;
+            if (!isConnected)
+            {
+                OnError?.Invoke("Not connected to server");
+                return;
+            }
+
+            bool success = NativeMethods.tcp_client_send_text(handle, message) == 0;
+            if (!success && enableLogging)
+            {
+                Debug.LogWarning("[RustTCP] Failed to send message");
+            }
         }
 
-        public bool SendText(string text)
+        /// <summary>
+        /// Send object as JSON - Like Photon's object serialization!
+        /// </summary>
+        public void Send<T>(T data) where T : class
         {
-            return NativeMethods.tcp_client_send_text(handle, text) == 0;
+            try
+            {
+                string json = JsonUtility.ToJson(data);
+                Send(json);
+            }
+            catch (Exception e)
+            {
+                OnError?.Invoke($"Failed to serialize object: {e.Message}");
+            }
         }
 
-        public ulong Ping()
+        /// <summary>
+        /// Get ping latency - Like PhotonNetwork.GetPing()!
+        /// </summary>
+        public ulong GetPing()
         {
+            if (!isConnected) return 9999;
             return NativeMethods.tcp_client_ping(handle);
         }
 
-        public Stats GetStats()
+        private NetworkStats GetNetworkStats()
         {
             var stats = new Stats();
             NativeMethods.tcp_client_get_stats(handle, ref stats);
-            return stats;
+            
+            return new NetworkStats
+            {
+                messagesSent = stats.messages_sent,
+                messagesReceived = stats.messages_received,
+                bytesSent = stats.bytes_sent,
+                bytesReceived = stats.bytes_received,
+                latencyMs = stats.latency_ms
+            };
         }
 
-        public bool Disconnect()
+        private IEnumerator PollMessages()
         {
-            return NativeMethods.tcp_client_disconnect(handle) == 0;
+            // Note: In a real implementation, you'd need message receiving from Rust
+            // This is a placeholder for the polling mechanism
+            while (isConnected)
+            {
+                yield return new WaitForSeconds(0.1f);
+                // Poll for incoming messages here
+            }
+        }
+
+        /// <summary>
+        /// Disconnect - Like PhotonNetwork.Disconnect()!
+        /// </summary>
+        public void Disconnect()
+        {
+            if (!isConnected) return;
+
+            isConnected = false;
+            
+            if (messagePolling != null)
+            {
+                StopCoroutine(messagePolling);
+                messagePolling = null;
+            }
+
+            bool success = NativeMethods.tcp_client_disconnect(handle) == 0;
+            OnDisconnected?.Invoke();
+
+            if (enableLogging)
+                Debug.Log("[RustTCP] Disconnected from server");
+        }
+
+        private void OnDestroy()
+        {
+            Dispose();
         }
 
         public void Dispose()
         {
             if (!disposed)
             {
+                Disconnect();
                 NativeMethods.tcp_client_destroy(handle);
                 disposed = true;
             }
         }
 
-        ~TcpClient()
+        private void OnApplicationPause(bool pauseStatus)
         {
-            Dispose();
+            if (pauseStatus && isConnected)
+            {
+                Disconnect();
+            }
+        }
+
+        private void OnApplicationFocus(bool hasFocus)
+        {
+            if (!hasFocus && isConnected)
+            {
+                // Optional: Disconnect when losing focus
+            }
         }
     }
 
