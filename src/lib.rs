@@ -11,13 +11,13 @@ pub mod server;
 
 use client::TcpClient;
 use server::TcpServer;
-use message::NetworkMessage;
+// FFI functions use NetworkMessage indirectly through the modules
 
 // Global state management
 lazy_static::lazy_static! {
     static ref RUNTIME: Runtime = Runtime::new().unwrap();
-    static ref CLIENTS: Arc<Mutex<HashMap<usize, TcpClient>>> = Arc::new(Mutex::new(HashMap::new()));
-    static ref SERVERS: Arc<Mutex<HashMap<usize, TcpServer>>> = Arc::new(Mutex::new(HashMap::new()));
+    static ref CLIENTS: Arc<Mutex<HashMap<usize, usize>>> = Arc::new(Mutex::new(HashMap::new()));
+    static ref SERVERS: Arc<Mutex<HashMap<usize, usize>>> = Arc::new(Mutex::new(HashMap::new()));
 }
 
 #[repr(C)]
@@ -46,8 +46,9 @@ pub extern "C" fn tcp_client_create(client_id: *const c_char) -> usize {
     let client = TcpClient::with_client_id(client_id_str);
     let client_handle = Box::into_raw(Box::new(client)) as usize;
     
+    // Store handle only - don't duplicate the client
     let mut clients = CLIENTS.lock().unwrap();
-    clients.insert(client_handle, unsafe { *Box::from_raw(client_handle as *mut TcpClient) });
+    clients.insert(client_handle, client_handle);
     
     client_handle
 }
@@ -66,8 +67,10 @@ pub extern "C" fn tcp_client_connect(client_handle: usize, address: *const c_cha
     };
     
     RUNTIME.block_on(async {
-        let mut clients = CLIENTS.lock().unwrap();
-        if let Some(client) = clients.get_mut(&client_handle) {
+        let clients = CLIENTS.lock().unwrap();
+        if clients.contains_key(&client_handle) {
+            drop(clients);
+            let client = unsafe { &mut *(client_handle as *mut TcpClient) };
             match client.connect(address_str).await {
                 Ok(_) => 0,
                 Err(_) => -3,
@@ -95,8 +98,10 @@ pub extern "C" fn tcp_client_send_text(
     };
     
     RUNTIME.block_on(async {
-        let mut clients = CLIENTS.lock().unwrap();
-        if let Some(client) = clients.get_mut(&client_handle) {
+        let clients = CLIENTS.lock().unwrap();
+        if clients.contains_key(&client_handle) {
+            drop(clients);
+            let client = unsafe { &mut *(client_handle as *mut TcpClient) };
             match client.send_text(text_str).await {
                 Ok(_) => 0,
                 Err(_) => -3,
@@ -110,8 +115,10 @@ pub extern "C" fn tcp_client_send_text(
 #[unsafe(no_mangle)]
 pub extern "C" fn tcp_client_ping(client_handle: usize) -> u64 {
     RUNTIME.block_on(async {
-        let mut clients = CLIENTS.lock().unwrap();
-        if let Some(client) = clients.get_mut(&client_handle) {
+        let clients = CLIENTS.lock().unwrap();
+        if clients.contains_key(&client_handle) {
+            drop(clients);
+            let client = unsafe { &mut *(client_handle as *mut TcpClient) };
             client.ping().await.unwrap_or(u64::MAX)
         } else {
             u64::MAX
@@ -127,7 +134,9 @@ pub extern "C" fn tcp_client_get_stats(client_handle: usize, stats: *mut FFIStat
     
     RUNTIME.block_on(async {
         let clients = CLIENTS.lock().unwrap();
-        if let Some(client) = clients.get(&client_handle) {
+        if clients.contains_key(&client_handle) {
+            drop(clients);
+            let client = unsafe { &*(client_handle as *const TcpClient) };
             let client_stats = client.get_stats().await;
             
             unsafe {
@@ -147,8 +156,10 @@ pub extern "C" fn tcp_client_get_stats(client_handle: usize, stats: *mut FFIStat
 #[unsafe(no_mangle)]
 pub extern "C" fn tcp_client_disconnect(client_handle: usize) -> c_int {
     RUNTIME.block_on(async {
-        let mut clients = CLIENTS.lock().unwrap();
-        if let Some(client) = clients.get_mut(&client_handle) {
+        let clients = CLIENTS.lock().unwrap();
+        if clients.contains_key(&client_handle) {
+            drop(clients);
+            let client = unsafe { &mut *(client_handle as *mut TcpClient) };
             match client.disconnect().await {
                 Ok(_) => 0,
                 Err(_) => -1,
@@ -162,7 +173,13 @@ pub extern "C" fn tcp_client_disconnect(client_handle: usize) -> c_int {
 #[unsafe(no_mangle)]
 pub extern "C" fn tcp_client_destroy(client_handle: usize) {
     let mut clients = CLIENTS.lock().unwrap();
-    clients.remove(&client_handle);
+    if clients.remove(&client_handle).is_some() {
+        drop(clients);
+        // Properly deallocate the client
+        unsafe {
+            let _ = Box::from_raw(client_handle as *mut TcpClient);
+        }
+    }
 }
 
 // Server FFI Functions
@@ -183,7 +200,7 @@ pub extern "C" fn tcp_server_create(address: *const c_char) -> usize {
     let server_handle = Box::into_raw(Box::new(server)) as usize;
     
     let mut servers = SERVERS.lock().unwrap();
-    servers.insert(server_handle, unsafe { *Box::from_raw(server_handle as *mut TcpServer) });
+    servers.insert(server_handle, server_handle);
     
     server_handle
 }
@@ -193,7 +210,9 @@ pub extern "C" fn tcp_server_start(server_handle: usize) -> c_int {
     // Note: This should be called in a separate thread as it blocks
     RUNTIME.block_on(async {
         let servers = SERVERS.lock().unwrap();
-        if let Some(server) = servers.get(&server_handle) {
+        if servers.contains_key(&server_handle) {
+            drop(servers);
+            let server = unsafe { &*(server_handle as *const TcpServer) };
             match server.start().await {
                 Ok(_) => 0,
                 Err(_) => -1,
@@ -202,6 +221,18 @@ pub extern "C" fn tcp_server_start(server_handle: usize) -> c_int {
             -2
         }
     })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn tcp_server_destroy(server_handle: usize) {
+    let mut servers = SERVERS.lock().unwrap();
+    if servers.remove(&server_handle).is_some() {
+        drop(servers);
+        // Properly deallocate the server
+        unsafe {
+            let _ = Box::from_raw(server_handle as *mut TcpServer);
+        }
+    }
 }
 
 // Utility functions

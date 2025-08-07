@@ -49,22 +49,43 @@ impl NetworkMessage {
         Self::new(id, client_id, MessageType::Text(text))
     }
     
-    /// Serialize message to bytes using bincode (compact binary)
+        /// Serialize message to bytes using bincode (compact binary format)
+    /// 
+    /// # Returns
+    /// - `Ok(Vec<u8>)` - Serialized message bytes
+    /// - `Err(bincode::Error)` - Serialization error
     pub fn to_bytes(&self) -> Result<Vec<u8>, bincode::Error> {
         bincode::serialize(self)
     }
     
     /// Deserialize message from bytes
+    /// 
+    /// # Arguments
+    /// - `bytes` - Raw message bytes to deserialize
+    /// 
+    /// # Returns
+    /// - `Ok(NetworkMessage)` - Deserialized message
+    /// - `Err(bincode::Error)` - Deserialization error
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, bincode::Error> {
         bincode::deserialize(bytes)
     }
     
     /// Serialize to JSON (human readable, for debugging)
+    /// 
+    /// # Returns
+    /// - `Ok(String)` - JSON representation
+    /// - `Err(serde_json::Error)` - JSON serialization error
     pub fn to_json(&self) -> Result<String, serde_json::Error> {
         serde_json::to_string(self)
     }
     
     /// Calculate latency if this is a pong response to ping
+    /// 
+    /// # Arguments
+    /// - `original_timestamp` - Original ping timestamp
+    /// 
+    /// # Returns
+    /// Latency in milliseconds
     pub fn calculate_latency_ms(&self, original_timestamp: u64) -> u64 {
         self.timestamp.saturating_sub(original_timestamp)
     }

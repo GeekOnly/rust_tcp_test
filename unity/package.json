@@ -1,0 +1,31 @@
+{
+  "name": "com.yourcompany.rust-tcp-test",
+  "version": "1.0.0",
+  "displayName": "Rust TCP Test Library",
+  "description": "High-performance TCP networking library for Unity with Rust backend",
+  "unity": "2020.3",
+  "keywords": [
+    "networking",
+    "tcp",
+    "rust",
+    "performance",
+    "multiplayer"
+  ],
+  "author": {
+    "name": "Your Company",
+    "email": "contact@yourcompany.com"
+  },
+  "dependencies": {},
+  "samples": [
+    {
+      "displayName": "Basic TCP Client",
+      "description": "Simple TCP client example",
+      "path": "Samples~/BasicClient"
+    },
+    {
+      "displayName": "TCP Server",
+      "description": "TCP server example",
+      "path": "Samples~/BasicServer"
+    }
+  ]
+}

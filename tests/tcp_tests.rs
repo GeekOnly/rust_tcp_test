@@ -140,4 +140,107 @@ async fn test_large_message() {
     assert!(result.is_ok());
     
     client.disconnect().await.unwrap();
+}#[
+tokio::test]
+async fn test_reconnection_logic() {
+    let _ = env_logger::try_init();
+    
+    let mut client = TcpClient::new();
+    
+    // Try to connect to non-existent server first
+    assert!(client.connect("127.0.0.1:9998").await.is_err());
+    
+    // Start server
+    let server = TcpServer::new("127.0.0.1:8005".to_string());
+    let _server_task = tokio::spawn(async move {
+        server.start().await
+    });
+    
+    sleep(Duration::from_millis(100)).await;
+    
+    // Now connect should succeed
+    assert!(client.connect("127.0.0.1:8005").await.is_ok());
+    
+    let stats = client.get_stats().await;
+    // Check that reconnection attempts were tracked
+    assert!(stats.reconnection_attempts < 10); // Should be reasonable number
+    
+    client.disconnect().await.unwrap();
+}
+
+#[tokio::test]
+async fn test_health_check() {
+    let _ = env_logger::try_init();
+    
+    let server = TcpServer::new("127.0.0.1:8006".to_string());
+    let _server_task = tokio::spawn(async move {
+        server.start().await
+    });
+    
+    sleep(Duration::from_millis(100)).await;
+    
+    let mut client = TcpClient::new();
+    client.connect("127.0.0.1:8006").await.unwrap();
+    
+    // Health check should pass
+    let is_healthy = client.health_check().await.unwrap();
+    assert!(is_healthy);
+    
+    client.disconnect().await.unwrap();
+}
+
+#[tokio::test]
+async fn test_message_validation() {
+    let _ = env_logger::try_init();
+    
+    let server = TcpServer::new("127.0.0.1:8007".to_string());
+    let _server_task = tokio::spawn(async move {
+        server.start().await
+    });
+    
+    sleep(Duration::from_millis(100)).await;
+    
+    let mut client = TcpClient::new();
+    client.connect("127.0.0.1:8007").await.unwrap();
+    
+    // Test normal message
+    assert!(client.send_text("Normal message".to_string()).await.is_ok());
+    
+    // Test moderately large message (100KB should be OK)
+    let large_message = "x".repeat(100 * 1024); // 100KB
+    assert!(client.send_text(large_message).await.is_ok());
+    
+    client.disconnect().await.unwrap();
+}
+
+#[tokio::test]
+async fn test_server_stats() {
+    let _ = env_logger::try_init();
+    
+    let server = TcpServer::new("127.0.0.1:8008".to_string());
+    let server_clone = server.clone();
+    
+    let _server_task = tokio::spawn(async move {
+        server.start().await
+    });
+    
+    sleep(Duration::from_millis(100)).await;
+    
+    // Connect a client
+    let mut client = TcpClient::new();
+    client.connect("127.0.0.1:8008").await.unwrap();
+    
+    // Send some messages
+    for i in 0..5 {
+        client.send_text(format!("Message {}", i)).await.unwrap();
+    }
+    
+    sleep(Duration::from_millis(100)).await;
+    
+    // Check server stats
+    let stats = server_clone.get_stats().await;
+    assert!(stats.clients_total >= 1);
+    assert!(stats.messages_processed >= 5);
+    
+    client.disconnect().await.unwrap();
 }

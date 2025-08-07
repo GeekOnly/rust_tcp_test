@@ -54,13 +54,14 @@ async fn run_server(address: String) -> Result<(), Box<dyn std::error::Error>> {
     let server = TcpServer::new(address);
     
     // Start stats reporting task
-    let stats_server = TcpServer::new("dummy".to_string()); // We'll need to fix the clone issue
+    let stats_server = server.clone();
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(10));
         loop {
             interval.tick().await;
-            // For now, just print a placeholder until we fix the server clone issue
-            println!("Server running... (stats reporting disabled until clone issue is fixed)");
+            let stats = stats_server.get_stats().await;
+            println!("📊 Server Stats: {} clients connected, {} total clients, {} messages processed, {} bytes processed", 
+                     stats.clients_connected, stats.clients_total, stats.messages_processed, stats.bytes_processed);
         }
     });
     

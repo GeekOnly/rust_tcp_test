@@ -7,6 +7,7 @@ use tokio::sync::{broadcast, RwLock};
 use tokio::time::timeout;
 use uuid::Uuid;
 
+#[derive(Clone)]
 pub struct TcpServer {
     address: String,
     clients: Arc<RwLock<HashMap<String, ClientConnection>>>,
@@ -15,10 +16,10 @@ pub struct TcpServer {
 }
 
 #[derive(Debug)]
-struct ClientConnection {
-    id: String,
-    stream: Arc<RwLock<TcpStream>>,
-    connected_at: std::time::SystemTime,
+pub struct ClientConnection {
+    pub id: String,
+    pub stream: Arc<RwLock<TcpStream>>,
+    pub connected_at: std::time::SystemTime,
 }
 
 #[derive(Debug, Default, Clone)]

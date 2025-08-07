@@ -2,7 +2,7 @@ use crate::message::{NetworkMessage, MessageType};
 use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
-use tokio::sync::{mpsc, RwLock};
+use tokio::sync::RwLock;
 use tokio::time::{timeout, Duration};
 use thiserror::Error;
 use uuid::Uuid;
@@ -24,8 +24,6 @@ pub type Result<T> = std::result::Result<T, ClientError>;
 pub struct TcpClient {
     client_id: String,
     stream: Option<TcpStream>,
-    message_sender: Option<mpsc::Sender<NetworkMessage>>,
-    message_receiver: Option<mpsc::Receiver<NetworkMessage>>,
     stats: Arc<RwLock<ClientStats>>,
 }
 
@@ -39,6 +37,8 @@ pub struct ClientStats {
     pub last_ping_latency_ms: u64,
     pub average_latency_ms: f64,
     pub latency_samples: Vec<u64>,
+    pub reconnection_attempts: u32,
+    pub last_error: Option<String>,
 }
 
 impl TcpClient {
@@ -46,8 +46,6 @@ impl TcpClient {
         Self {
             client_id: Uuid::new_v4().to_string(),
             stream: None,
-            message_sender: None,
-            message_receiver: None,
             stats: Arc::new(RwLock::new(ClientStats::default())),
         }
     }
@@ -56,40 +54,88 @@ impl TcpClient {
         Self {
             client_id,
             stream: None,
-            message_sender: None,
-            message_receiver: None,
             stats: Arc::new(RwLock::new(ClientStats::default())),
         }
     }
     
     pub async fn connect(&mut self, address: &str) -> Result<()> {
-        log::info!("Connecting to {}", address);
+        self.connect_with_retry(address, 3).await
+    }
+    
+    pub async fn connect_with_retry(&mut self, address: &str, max_retries: u32) -> Result<()> {
+        let mut attempts = 0;
         
-        let stream = timeout(Duration::from_secs(10), TcpStream::connect(address))
-            .await
-            .map_err(|_| ClientError::Timeout)?
-            .map_err(ClientError::Connection)?;
+        while attempts < max_retries {
+            log::info!("Connecting to {} (attempt {}/{})", address, attempts + 1, max_retries);
             
-        self.stream = Some(stream);
-        
-        // Update connection time
-        {
-            let mut stats = self.stats.write().await;
-            stats.connection_time = Some(std::time::SystemTime::now());
+            match timeout(Duration::from_secs(10), TcpStream::connect(address)).await {
+                Ok(Ok(stream)) => {
+                    self.stream = Some(stream);
+                    
+                    // Update connection time and stats
+                    {
+                        let mut stats = self.stats.write().await;
+                        stats.connection_time = Some(std::time::SystemTime::now());
+                        stats.reconnection_attempts = attempts;
+                        stats.last_error = None;
+                    }
+                    
+                    // Send initial connect message
+                    let connect_msg = NetworkMessage::connect(self.client_id.clone());
+                    if let Err(e) = self.send_message(connect_msg).await {
+                        let mut stats = self.stats.write().await;
+                        stats.last_error = Some(format!("Failed to send connect message: {}", e));
+                        return Err(e);
+                    }
+                    
+                    log::info!("Connected successfully with client ID: {}", self.client_id);
+                    return Ok(());
+                }
+                Ok(Err(e)) => {
+                    attempts += 1;
+                    let mut stats = self.stats.write().await;
+                    stats.last_error = Some(format!("Connection failed: {}", e));
+                    
+                    if attempts < max_retries {
+                        log::warn!("Connection attempt {} failed: {}. Retrying in 2 seconds...", attempts, e);
+                        tokio::time::sleep(Duration::from_secs(2)).await;
+                    } else {
+                        return Err(ClientError::Connection(e));
+                    }
+                }
+                Err(_) => {
+                    attempts += 1;
+                    let mut stats = self.stats.write().await;
+                    stats.last_error = Some("Connection timeout".to_string());
+                    
+                    if attempts < max_retries {
+                        log::warn!("Connection attempt {} timed out. Retrying in 2 seconds...", attempts);
+                        tokio::time::sleep(Duration::from_secs(2)).await;
+                    } else {
+                        return Err(ClientError::Timeout);
+                    }
+                }
+            }
         }
         
-        // Send initial connect message
-        let connect_msg = NetworkMessage::connect(self.client_id.clone());
-        self.send_message(connect_msg).await?;
-        
-        log::info!("Connected successfully with client ID: {}", self.client_id);
-        Ok(())
+        Err(ClientError::Connection(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "Max connection attempts exceeded"
+        )))
     }
     
     pub async fn send_message(&mut self, message: NetworkMessage) -> Result<()> {
         if let Some(ref mut stream) = self.stream {
             let bytes = message.to_bytes()?;
             let length = bytes.len() as u32;
+            
+            // Validate message size (max 10MB)
+            if length > 10 * 1024 * 1024 {
+                return Err(ClientError::Connection(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "Message too large (max 10MB)"
+                )));
+            }
             
             // Send length first (4 bytes), then data
             stream.write_u32(length).await?;
@@ -212,6 +258,18 @@ impl TcpClient {
         self.send_message(msg).await
     }
     
+    /// Perform health check by sending ping and measuring response time
+    pub async fn health_check(&mut self) -> Result<bool> {
+        match self.ping().await {
+            Ok(latency) => {
+                // Consider healthy if latency is under 5 seconds
+                Ok(latency < 5000)
+            }
+            Err(_) => Ok(false)
+        }
+    }
+    
+    /// Get comprehensive client statistics
     pub async fn get_stats(&self) -> ClientStats {
         self.stats.read().await.clone()
     }
